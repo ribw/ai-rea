@@ -13,6 +13,8 @@
 '                  성공·실패 모두 원래 값으로 복원합니다. 월별 보고서가 실패하면
 '                  피벗 생성으로 넘어가지 않고 중단합니다. 같은 이름의 피벗테이블_*
 '                  시트가 있으면 삭제하지 않고 '_이전' 이름으로 남깁니다.
+'                  Windows·macOS Excel 모두 호환되도록 Scripting.Dictionary 없이
+'                  순수 VBA Collection과 배열로 집계합니다.
 '=====================================================================
 Option Explicit
 
@@ -85,14 +87,17 @@ End Sub
 '=====================================================================
 Public Function 월별_자동보고서_생성() As Boolean
     Dim wsSrc As Worksheet, wsOut As Worksheet
-    Dim dCnt As Object, dAmt As Object, dCard As Object, dMob As Object
+    Dim colIdx As Collection
+    Dim mKeys() As String, months() As String
+    Dim mCnt() As Double, mAmt() As Double, mCard() As Double, mMob() As Double
+    Dim nMonths As Long, idx As Long
     Dim lastRow As Long, i As Long, r As Long, lastSumRow As Long
     Dim key As String
-    Dim months As Variant
     Dim totalCnt As Double, totalAmt As Double
     Dim totalCard As Double, totalMob As Double
     Dim cnt As Double, amt As Double, card As Double, mob As Double
     Dim prevAmt As Double
+    Dim srcArr As Variant
 
     '--- 원본 시트와 마지막 행 확인 ---
     On Error Resume Next
@@ -108,44 +113,59 @@ Public Function 월별_자동보고서_생성() As Boolean
         Exit Function
     End If
 
-    '--- 1) 딕셔너리 집계 ---
-    Set dCnt = CreateObject("Scripting.Dictionary")
-    Set dAmt = CreateObject("Scripting.Dictionary")
-    Set dCard = CreateObject("Scripting.Dictionary")
-    Set dMob = CreateObject("Scripting.Dictionary")
+    '--- 1) 순수 VBA Collection + 배열 집계 (Windows·macOS 공용, 고속 배열 읽기) ---
+    Set colIdx = New Collection
+    nMonths = 0
+    srcArr = wsSrc.Range(wsSrc.Cells(2, 1), wsSrc.Cells(lastRow, C_MOB)).Value
 
-    For i = 2 To lastRow
-        key = MonthKey(wsSrc.Cells(i, C_MONTH).Value)
+    For i = 1 To UBound(srcArr, 1)
+        key = MonthKey(srcArr(i, C_MONTH))
         If Len(key) = 7 Then
-            If Not dCnt.Exists(key) Then
-                dCnt.Add key, 0#
-                dAmt.Add key, 0#
-                dCard.Add key, 0#
-                dMob.Add key, 0#
+            idx = 0
+            On Error Resume Next
+            idx = colIdx(key)
+            On Error GoTo 0
+            If idx = 0 Then
+                nMonths = nMonths + 1
+                ReDim Preserve mKeys(1 To nMonths)
+                ReDim Preserve mCnt(1 To nMonths)
+                ReDim Preserve mAmt(1 To nMonths)
+                ReDim Preserve mCard(1 To nMonths)
+                ReDim Preserve mMob(1 To nMonths)
+                mKeys(nMonths) = key
+                mCnt(nMonths) = 0#
+                mAmt(nMonths) = 0#
+                mCard(nMonths) = 0#
+                mMob(nMonths) = 0#
+                colIdx.Add nMonths, key
+                idx = nMonths
             End If
-            dCnt(key) = dCnt(key) + Val(wsSrc.Cells(i, C_CNT).Value)
-            dAmt(key) = dAmt(key) + Val(wsSrc.Cells(i, C_AMT).Value)
-            dCard(key) = dCard(key) + Val(wsSrc.Cells(i, C_CARD).Value)
-            dMob(key) = dMob(key) + Val(wsSrc.Cells(i, C_MOB).Value)
+            mCnt(idx) = mCnt(idx) + Val(srcArr(i, C_CNT))
+            mAmt(idx) = mAmt(idx) + Val(srcArr(i, C_AMT))
+            mCard(idx) = mCard(idx) + Val(srcArr(i, C_CARD))
+            mMob(idx) = mMob(idx) + Val(srcArr(i, C_MOB))
         End If
     Next i
 
-    If dCnt.Count = 0 Then
+    If nMonths = 0 Then
         MsgBox "기준연월 값을 읽지 못했습니다. A열 형식을 확인하십시오.", vbExclamation
         Exit Function
     End If
 
     '--- 2) 연월 오름차순 정렬 ---
-    months = dCnt.Keys
+    ReDim months(1 To nMonths)
+    For i = 1 To nMonths
+        months(i) = mKeys(i)
+    Next i
     Call SortAscending(months)
 
     '--- 3) 합계 계산 ---
     totalCnt = 0: totalAmt = 0: totalCard = 0: totalMob = 0
-    For i = LBound(months) To UBound(months)
-        totalCnt = totalCnt + dCnt(months(i))
-        totalAmt = totalAmt + dAmt(months(i))
-        totalCard = totalCard + dCard(months(i))
-        totalMob = totalMob + dMob(months(i))
+    For i = 1 To nMonths
+        totalCnt = totalCnt + mCnt(i)
+        totalAmt = totalAmt + mAmt(i)
+        totalCard = totalCard + mCard(i)
+        totalMob = totalMob + mMob(i)
     Next i
 
     '--- 4) 출력 시트 준비 (있으면 비우고 재사용) ---
@@ -188,10 +208,11 @@ Public Function 월별_자동보고서_생성() As Boolean
     r = 4
     prevAmt = 0
     For i = LBound(months) To UBound(months)
-        cnt = dCnt(months(i))
-        amt = dAmt(months(i))
-        card = dCard(months(i))
-        mob = dMob(months(i))
+        idx = colIdx(months(i))
+        cnt = mCnt(idx)
+        amt = mAmt(idx)
+        card = mCard(idx)
+        mob = mMob(idx)
 
         wsOut.Cells(r, 1).Value = months(i)
         wsOut.Cells(r, 2).Value = cnt
@@ -305,7 +326,7 @@ Public Function 월별_자동보고서_생성() As Boolean
     End With
 
     MsgBox "월별 자동 보고서를 생성했습니다." & vbCrLf & _
-           "· 집계 연월: " & dCnt.Count & "개" & vbCrLf & _
+           "· 집계 연월: " & nMonths & "개" & vbCrLf & _
            "· 총 결제건수: " & Format$(totalCnt, "#,##0") & "건" & vbCrLf & _
            "· 총 매출액: " & Format$(totalAmt, "#,##0") & "원", vbInformation, OUT_SHEET
 
@@ -334,8 +355,7 @@ Public Sub 피벗테이블_자동생성()
 
     '--- (1) 시도별 피벗 ---
     Call ResetSheet("피벗테이블_시도별")
-    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng, _
-                                             Version:=xlPivotTableVersion15)
+    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng)
     Set wsP = ThisWorkbook.Worksheets("피벗테이블_시도별")
     Set pt = pc.CreatePivotTable(TableDestination:=wsP.Range("A3"), TableName:="pt_시도별")
     With pt
@@ -353,8 +373,7 @@ Public Sub 피벗테이블_자동생성()
 
     '--- (2) 업종별 피벗 (상위 10개 필터) ---
     Call ResetSheet("피벗테이블_업종별")
-    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng, _
-                                             Version:=xlPivotTableVersion15)
+    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng)
     Set wsP = ThisWorkbook.Worksheets("피벗테이블_업종별")
     Set pt = pc.CreatePivotTable(TableDestination:=wsP.Range("A3"), TableName:="pt_업종별")
     With pt
@@ -374,8 +393,7 @@ Public Sub 피벗테이블_자동생성()
 
     '--- (3) 연월 × 업종 피벗 ---
     Call ResetSheet("피벗테이블_업종x연월")
-    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng, _
-                                             Version:=xlPivotTableVersion15)
+    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng)
     Set wsP = ThisWorkbook.Worksheets("피벗테이블_업종x연월")
     Set pt = pc.CreatePivotTable(TableDestination:=wsP.Range("A3"), TableName:="pt_업종연월")
     With pt
