@@ -1,0 +1,415 @@
+'=====================================================================
+' 지역사랑상품권 매출 데이터 분석 - 월별 매출 실적 자동 보고서 매크로
+'---------------------------------------------------------------------
+' 대상 통합 문서 : 지역사랑상품권_매출데이터_분석_완성본.xlsm
+' 대상 시트      : "원본데이터"  (A1:N30175, 데이터 30,174행)
+'   A 기준연월(텍스트 "2025-07-01")   G 결제건수   H 결제금액
+'   I 카드사용금액   J 휴대사용금액   N 시도명
+' 실행 방법      : Alt+F11 → [삽입]-[모듈] → 이 코드 전체 붙여넣기
+'                  → Alt+F8 → 매크로_전체실행
+'=====================================================================
+Option Explicit
+
+'--- 시트 이름 (파일에서 확인한 실제 이름) ---
+Public Const SRC_SHEET As String = "원본데이터"
+Public Const OUT_SHEET As String = "월별_자동보고서"
+
+'--- 열 번호 (원본데이터 기준, A=1) ---
+Private Const C_MONTH As Long = 1     ' 기준연월
+Private Const C_CNT   As Long = 7     ' 결제건수
+Private Const C_AMT   As Long = 8     ' 결제금액
+Private Const C_CARD  As Long = 9     ' 카드사용금액
+Private Const C_MOB   As Long = 10    ' 휴대사용금액
+
+'=====================================================================
+' 0. 전체 실행 (보고서 + 피벗테이블)
+'=====================================================================
+Public Sub 매크로_전체실행()
+    Dim t As Single: t = Timer
+    Application.ScreenUpdating = False
+    On Error GoTo Fail
+
+    Call 월별_자동보고서_생성
+    Call 피벗테이블_자동생성
+
+    Application.ScreenUpdating = True
+    MsgBox "완료했습니다." & vbCrLf & _
+           "· 월별_자동보고서 시트 생성" & vbCrLf & _
+           "· 피벗테이블 3종 생성" & vbCrLf & _
+           "소요 시간: " & Format$(Timer - t, "0.0") & "초", vbInformation, "작업 완료"
+    Exit Sub
+Fail:
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
+    MsgBox "오류 " & Err.Number & " : " & Err.Description, vbCritical, "중단되었습니다"
+End Sub
+
+'=====================================================================
+' 1. 월별 매출 실적 자동 보고서 생성
+'    - 기준연월을 "yyyy-mm" 키로 묶어 건수/금액/카드/휴대를 합산
+'    - 연월 오름차순 정렬 (2025-07 → 2025-12 → 2026-04 → 2026-07)
+'    - 매출 비중, 건당 평균, 전월 대비 증감률, 카드/휴대 비중 계산
+'    - 0으로 나누기 방어, 표 서식·테두리·인쇄 영역까지 적용
+'=====================================================================
+Public Sub 월별_자동보고서_생성()
+    Dim wsSrc As Worksheet, wsOut As Worksheet
+    Dim dCnt As Object, dAmt As Object, dCard As Object, dMob As Object
+    Dim lastRow As Long, i As Long, r As Long, lastSumRow As Long
+    Dim key As String
+    Dim months As Variant
+    Dim totalCnt As Double, totalAmt As Double
+    Dim totalCard As Double, totalMob As Double
+    Dim cnt As Double, amt As Double, card As Double, mob As Double
+    Dim prevAmt As Double
+
+    '--- 원본 시트와 마지막 행 확인 ---
+    On Error Resume Next
+    Set wsSrc = ThisWorkbook.Worksheets(SRC_SHEET)
+    On Error GoTo 0
+    If wsSrc Is Nothing Then
+        MsgBox "'" & SRC_SHEET & "' 시트를 찾을 수 없습니다.", vbCritical
+        Exit Sub
+    End If
+    lastRow = wsSrc.Cells(wsSrc.Rows.Count, C_MONTH).End(xlUp).Row
+    If lastRow < 2 Then
+        MsgBox "'" & SRC_SHEET & "' 시트에 데이터가 없습니다.", vbExclamation
+        Exit Sub
+    End If
+
+    '--- 1) 딕셔너리 집계 ---
+    Set dCnt = CreateObject("Scripting.Dictionary")
+    Set dAmt = CreateObject("Scripting.Dictionary")
+    Set dCard = CreateObject("Scripting.Dictionary")
+    Set dMob = CreateObject("Scripting.Dictionary")
+
+    For i = 2 To lastRow
+        key = MonthKey(wsSrc.Cells(i, C_MONTH).Value)
+        If Len(key) = 7 Then
+            If Not dCnt.Exists(key) Then
+                dCnt.Add key, 0#
+                dAmt.Add key, 0#
+                dCard.Add key, 0#
+                dMob.Add key, 0#
+            End If
+            dCnt(key) = dCnt(key) + Val(wsSrc.Cells(i, C_CNT).Value)
+            dAmt(key) = dAmt(key) + Val(wsSrc.Cells(i, C_AMT).Value)
+            dCard(key) = dCard(key) + Val(wsSrc.Cells(i, C_CARD).Value)
+            dMob(key) = dMob(key) + Val(wsSrc.Cells(i, C_MOB).Value)
+        End If
+    Next i
+
+    If dCnt.Count = 0 Then
+        MsgBox "기준연월 값을 읽지 못했습니다. A열 형식을 확인하십시오.", vbExclamation
+        Exit Sub
+    End If
+
+    '--- 2) 연월 오름차순 정렬 ---
+    months = dCnt.Keys
+    Call SortAscending(months)
+
+    '--- 3) 합계 계산 ---
+    totalCnt = 0: totalAmt = 0: totalCard = 0: totalMob = 0
+    For i = LBound(months) To UBound(months)
+        totalCnt = totalCnt + dCnt(months(i))
+        totalAmt = totalAmt + dAmt(months(i))
+        totalCard = totalCard + dCard(months(i))
+        totalMob = totalMob + dMob(months(i))
+    Next i
+
+    '--- 4) 출력 시트 준비 (있으면 비우고 재사용) ---
+    On Error Resume Next
+    Set wsOut = ThisWorkbook.Worksheets(OUT_SHEET)
+    On Error GoTo 0
+    If wsOut Is Nothing Then
+        Set wsOut = ThisWorkbook.Worksheets.Add(After:=wsSrc)
+        wsOut.Name = OUT_SHEET
+    Else
+        wsOut.Cells.Clear
+        wsOut.Cells.Interior.Pattern = xlNone
+    End If
+
+    '--- 5) 제목 ---
+    With wsOut.Range(wsOut.Cells(1, 1), wsOut.Cells(1, 8))
+        .Merge
+        .Value = "지역사랑상품권 월별 매출 실적 자동 보고서"
+        .Font.Bold = True
+        .Font.Size = 16
+        .Font.Color = RGB(31, 56, 100)
+        .HorizontalAlignment = xlLeft
+        .VerticalAlignment = xlCenter
+    End With
+    wsOut.Rows(1).RowHeight = 28
+    With wsOut.Range(wsOut.Cells(2, 1), wsOut.Cells(2, 8))
+        .Merge
+        .Value = "생성일시: " & Format$(Now, "yyyy-mm-dd hh:mm:ss") & _
+                 "    (원본데이터 " & Format$(lastRow - 1, "#,##0") & "행 기준)"
+        .Font.Size = 9
+        .Font.Color = RGB(89, 89, 89)
+    End With
+
+    '--- 6) 머리글 ---
+    wsOut.Range(wsOut.Cells(3, 1), wsOut.Cells(3, 8)).Value = _
+        Array("연월", "결제건수(건)", "매출액(원)", "매출 비중(%)", _
+              "건당 평균(원)", "전월 대비 증감률(%)", "카드 비중(%)", "휴대 비중(%)")
+
+    '--- 7) 본문 ---
+    r = 4
+    prevAmt = 0
+    For i = LBound(months) To UBound(months)
+        cnt = dCnt(months(i))
+        amt = dAmt(months(i))
+        card = dCard(months(i))
+        mob = dMob(months(i))
+
+        wsOut.Cells(r, 1).Value = months(i)
+        wsOut.Cells(r, 2).Value = cnt
+        wsOut.Cells(r, 3).Value = amt
+
+        If totalAmt > 0 Then wsOut.Cells(r, 4).Value = amt / totalAmt        ' 매출 비중
+        If cnt > 0 Then wsOut.Cells(r, 5).Value = amt / cnt                  ' 건당 평균
+
+        If i > LBound(months) Then                                           ' 전월 대비 증감률
+            If prevAmt > 0 Then
+                wsOut.Cells(r, 6).Value = amt / prevAmt - 1
+            Else
+                wsOut.Cells(r, 6).Value = "-"
+            End If
+        Else
+            wsOut.Cells(r, 6).Value = "-"
+        End If
+
+        If card + mob > 0 Then                                               ' 카드/휴대 비중
+            wsOut.Cells(r, 7).Value = card / (card + mob)
+            wsOut.Cells(r, 8).Value = mob / (card + mob)
+        End If
+
+        prevAmt = amt
+        r = r + 1
+    Next i
+
+    '--- 8) 합계 행 ---
+    lastSumRow = r
+    wsOut.Cells(r, 1).Value = "합계"
+    wsOut.Cells(r, 2).Value = totalCnt
+    wsOut.Cells(r, 3).Value = totalAmt
+    wsOut.Cells(r, 4).Value = 1
+    If totalCnt > 0 Then wsOut.Cells(r, 5).Value = totalAmt / totalCnt
+    wsOut.Cells(r, 6).Value = "-"
+    If totalCard + totalMob > 0 Then
+        wsOut.Cells(r, 7).Value = totalCard / (totalCard + totalMob)
+        wsOut.Cells(r, 8).Value = totalMob / (totalCard + totalMob)
+    End If
+
+    '--- 9) 서식 ---
+    With wsOut.Range(wsOut.Cells(3, 1), wsOut.Cells(3, 8))
+        .Font.Bold = True
+        .Font.Color = RGB(255, 255, 255)
+        .Interior.Color = RGB(46, 92, 138)
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .WrapText = True
+    End With
+    wsOut.Rows(3).RowHeight = 30
+
+    With wsOut.Range(wsOut.Cells(4, 1), wsOut.Cells(lastSumRow, 8))
+        .Borders.LineStyle = xlContinuous
+        .Borders.Color = RGB(208, 215, 229)
+        .VerticalAlignment = xlCenter
+    End With
+    wsOut.Range(wsOut.Cells(4, 1), wsOut.Cells(lastSumRow, 1)).NumberFormat = "@"
+    wsOut.Range(wsOut.Cells(4, 2), wsOut.Cells(lastSumRow, 3)).NumberFormat = "#,##0"
+    wsOut.Range(wsOut.Cells(4, 4), wsOut.Cells(lastSumRow, 4)).NumberFormat = "0.00%"
+    wsOut.Range(wsOut.Cells(4, 5), wsOut.Cells(lastSumRow, 5)).NumberFormat = "#,##0"
+    wsOut.Range(wsOut.Cells(4, 6), wsOut.Cells(lastSumRow, 6)).NumberFormat = "0.0%;[Red]-0.0%;""-"""
+    wsOut.Range(wsOut.Cells(4, 7), wsOut.Cells(lastSumRow, 8)).NumberFormat = "0.0%"
+    wsOut.Range(wsOut.Cells(4, 1), wsOut.Cells(lastSumRow, 8)).HorizontalAlignment = xlCenter
+    wsOut.Range(wsOut.Cells(4, 2), wsOut.Cells(lastSumRow, 2)).HorizontalAlignment = xlRight
+
+    With wsOut.Range(wsOut.Cells(lastSumRow, 1), wsOut.Cells(lastSumRow, 8))
+        .Font.Bold = True
+        .Interior.Color = RGB(217, 226, 243)
+    End With
+
+    With wsOut.Range(wsOut.Cells(lastSumRow + 2, 1), wsOut.Cells(lastSumRow + 2, 8))
+        .Merge
+        .Value = "※ 매출 비중은 전체 합계 대비, 건당 평균은 매출액÷결제건수, 전월 대비 증감률은 직전 연월 대비입니다. " & _
+                 "2026-04은 원본 7행(490건)만 존재하는 표본 결측 월이므로 추이 해석에서 제외하십시오."
+        .Font.Size = 9
+        .Font.Color = RGB(89, 89, 89)
+        .WrapText = True
+    End With
+    wsOut.Rows(lastSumRow + 2).RowHeight = 30
+
+    wsOut.Columns("A:A").ColumnWidth = 11
+    wsOut.Columns("B:B").ColumnWidth = 13
+    wsOut.Columns("C:C").ColumnWidth = 18
+    wsOut.Columns("D:H").ColumnWidth = 13
+
+    '--- 10) 보기·인쇄 설정 ---
+    wsOut.Activate
+    ActiveWindow.FreezePanes = False
+    wsOut.Range("A4").Select
+    ActiveWindow.FreezePanes = True
+    wsOut.Range("A1").Select
+
+    With wsOut.PageSetup
+        .Orientation = xlLandscape
+        .Zoom = False
+        .FitToPagesWide = 1
+        .FitToPagesTall = False
+        .PrintArea = wsOut.Range(wsOut.Cells(1, 1), wsOut.Cells(lastSumRow + 2, 8)).Address
+        .PrintTitleRows = "$3:$3"
+    End With
+
+    MsgBox "월별 자동 보고서를 생성했습니다." & vbCrLf & _
+           "· 집계 연월: " & dCnt.Count & "개" & vbCrLf & _
+           "· 총 결제건수: " & Format$(totalCnt, "#,##0") & "건" & vbCrLf & _
+           "· 총 매출액: " & Format$(totalAmt, "#,##0") & "원", vbInformation, OUT_SHEET
+End Sub
+
+'=====================================================================
+' 2. 피벗테이블 자동 생성 (지역별·업종별·연월×업종)
+'    '피벗테이블_시도별' 처럼 별도 이름의 시트에 실제 피벗테이블을 만듭니다.
+'    (미리 만들어 둔 요약 시트 '피벗_시도별' 등은 건드리지 않습니다.)
+'=====================================================================
+Public Sub 피벗테이블_자동생성()
+    Dim wsSrc As Worksheet, wsP As Worksheet
+    Dim lastRow As Long, srcRng As Range
+    Dim pc As PivotCache, pt As PivotTable
+
+    Set wsSrc = ThisWorkbook.Worksheets(SRC_SHEET)
+    lastRow = wsSrc.Cells(wsSrc.Rows.Count, C_MONTH).End(xlUp).Row
+    Set srcRng = wsSrc.Range(wsSrc.Cells(1, 1), wsSrc.Cells(lastRow, 14))
+
+    Application.DisplayAlerts = False
+
+    '--- (1) 시도별 피벗 ---
+    Call ResetSheet("피벗테이블_시도별")
+    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng, _
+                                             Version:=xlPivotTableVersion15)
+    Set wsP = ThisWorkbook.Worksheets("피벗테이블_시도별")
+    Set pt = pc.CreatePivotTable(TableDestination:=wsP.Range("A3"), TableName:="pt_시도별")
+    With pt
+        With .PivotFields("시도명")
+            .Orientation = xlRowField
+            .Position = 1
+        End With
+        .AddDataField .PivotFields("결제금액"), "매출액 합계", xlSum
+        .AddDataField .PivotFields("결제건수"), "결제건수 합계", xlSum
+        .RowAxisLayout xlTabularRow
+        On Error Resume Next
+        .PivotFields("시도명").AutoSort xlDescending, "매출액 합계"
+        On Error GoTo 0
+    End With
+
+    '--- (2) 업종별 피벗 (상위 10개 필터) ---
+    Call ResetSheet("피벗테이블_업종별")
+    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng, _
+                                             Version:=xlPivotTableVersion15)
+    Set wsP = ThisWorkbook.Worksheets("피벗테이블_업종별")
+    Set pt = pc.CreatePivotTable(TableDestination:=wsP.Range("A3"), TableName:="pt_업종별")
+    With pt
+        With .PivotFields("업종코드명")
+            .Orientation = xlRowField
+            .Position = 1
+        End With
+        .AddDataField .PivotFields("결제금액"), "매출액 합계", xlSum
+        .AddDataField .PivotFields("결제건수"), "결제건수 합계", xlSum
+        .RowAxisLayout xlTabularRow
+        On Error Resume Next
+        .PivotFields("업종코드명").AutoSort xlDescending, "매출액 합계"
+        .PivotFields("업종코드명").PivotFilters.Add2 Type:=xlTopCount, _
+            DataField:=.PivotFields("매출액 합계"), Value1:=10
+        On Error GoTo 0
+    End With
+
+    '--- (3) 연월 × 업종 피벗 ---
+    Call ResetSheet("피벗테이블_업종x연월")
+    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng, _
+                                             Version:=xlPivotTableVersion15)
+    Set wsP = ThisWorkbook.Worksheets("피벗테이블_업종x연월")
+    Set pt = pc.CreatePivotTable(TableDestination:=wsP.Range("A3"), TableName:="pt_업종연월")
+    With pt
+        With .PivotFields("업종코드명")
+            .Orientation = xlRowField
+            .Position = 1
+        End With
+        With .PivotFields("기준연월")
+            .Orientation = xlColumnField
+            .Position = 1
+        End With
+        .AddDataField .PivotFields("결제금액"), "결제금액", xlSum
+        .AddDataField .PivotFields("결제건수"), "결제건수", xlSum
+        .RowAxisLayout xlTabularRow
+        On Error Resume Next
+        .PivotFields("업종코드명").AutoSort xlDescending, "결제금액"
+        .PivotFields("기준연월").AutoSort xlAscending, "기준연월"
+        On Error GoTo 0
+    End With
+
+    Application.DisplayAlerts = True
+    MsgBox "피벗테이블 3종(시도별·업종별·업종×연월)을 새 시트에 만들었습니다." & vbCrLf & _
+           "기존 요약 시트(피벗_시도별 등)는 그대로 두었습니다." & vbCrLf & _
+           "값 필터는 '기타' 행을 만들지 않으므로 총합계 비율을 볼 때 주의하십시오.", vbInformation, "피벗테이블"
+End Sub
+
+'=====================================================================
+' 3. 보조 함수
+'=====================================================================
+' 기준연월 셀 → "yyyy-mm" 문자열 (텍스트/날짜 모두 처리, 형식이 다르면 "")
+Private Function MonthKey(ByVal v As Variant) As String
+    Dim s As String
+    If IsEmpty(v) Then Exit Function
+    If IsError(v) Then Exit Function
+
+    If IsDate(v) Then
+        MonthKey = Format$(v, "yyyy-mm")
+        Exit Function
+    End If
+
+    s = Trim$(CStr(v))
+    s = Replace(s, ".", "-")
+    s = Replace(s, "/", "-")
+    s = Replace(s, " ", "-")
+    If Len(s) >= 7 Then
+        s = Left$(s, 7)
+        If Mid$(s, 5, 1) = "-" Then
+            If IsNumeric(Left$(s, 4)) And IsNumeric(Right$(s, 2)) Then MonthKey = s
+        End If
+    End If
+End Function
+
+' 문자열 배열 오름차순 정렬 ("2025-07" < "2025-12" < "2026-04" < "2026-07")
+Private Sub SortAscending(ByRef arr As Variant)
+    Dim i As Long, j As Long, tmp As String, a As String, b As String
+    For i = LBound(arr) To UBound(arr) - 1
+        For j = i + 1 To UBound(arr)
+            a = CStr(arr(i))
+            b = CStr(arr(j))
+            If b < a Then
+                tmp = a
+                arr(i) = b
+                arr(j) = tmp
+            End If
+        Next j
+    Next i
+End Sub
+
+' 피벗 시트 초기화 (있으면 삭제, 없으면 새로 생성)
+Private Sub ResetSheet(ByVal shName As String)
+    Dim ws As Worksheet
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(shName)
+    On Error GoTo 0
+    If Not ws Is Nothing Then
+        ws.Delete
+    End If
+    Set ws = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+    ws.Name = shName
+    ws.Range("A1").Value = shName & " (피벗테이블)"
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A1").Font.Size = 12
+End Sub
+'=====================================================================
+' [끝] 지역사랑상품권 매출 분석 자동 보고서 매크로
+'=====================================================================
