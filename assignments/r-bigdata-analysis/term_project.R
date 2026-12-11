@@ -2,7 +2,8 @@
 # 「R기반빅데이터분석의이해」 기말고사 대체 과제
 # 제철소 가열로 가스 원단위 예측 및 조업 효율 개선
 # 실행: Rscript term_project.R     (R 4.5.3, dplyr·tidyr·ggplot2·randomForest·gridExtra)
-# 입력: furnace_operation_sim_data.csv (없으면 1단계에서 자동 생성)
+# 입력: 1단계에서 set.seed(20261211)로 모의 데이터를 새로 생성해
+#       furnace_operation_sim_data.csv로 저장한다(같은 이름의 파일이 있으면 덮어씀)
 # 출력: 표 1·2 수치, 연속 고원단위 구간, 변수 중요도, fig1·fig2 PNG
 # =============================================================
 
@@ -107,6 +108,9 @@ clean_df <- clean_df %>%
   )
 
 # rle()로 고원단위 연속 구간 탐색
+#   구간 수는 결측치 제거 후 완전사례 1,185건 기준으로 14개 구간·44개 배치이며,
+#   결측 행을 포함한 원본 1,200건으로 세면 14개 구간·45개 배치가 된다
+#   (결측이 있던 H0817이 포함된 구간이 4개에서 3개 배치로 줄어드는 차이).
 runs      <- rle(clean_df$High_Unit_Flag)
 run_end   <- cumsum(runs$lengths)
 run_start <- run_end - runs$lengths + 1
