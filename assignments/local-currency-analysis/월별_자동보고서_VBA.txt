@@ -1,12 +1,18 @@
 '=====================================================================
 ' 지역사랑상품권 매출 데이터 분석 - 월별 매출 실적 자동 보고서 매크로
 '---------------------------------------------------------------------
-' 대상 통합 문서 : 지역사랑상품권_매출데이터_분석_완성본.xlsm
+' 대상 통합 문서 : 지역사랑상품권_매출데이터_분석_완성본.xlsx
+'   ※ .xlsx에는 VBA를 저장할 수 없습니다. 코드를 붙여 넣은 뒤 반드시
+'     [다른 이름으로 저장] → 'Excel 매크로 사용 통합 문서(*.xlsm)'로 저장하십시오.
 ' 대상 시트      : "원본데이터"  (A1:N30175, 데이터 30,174행)
 '   A 기준연월(텍스트 "2025-07-01")   G 결제건수   H 결제금액
 '   I 카드사용금액   J 휴대사용금액   N 시도명
 ' 실행 방법      : Alt+F11 → [삽입]-[모듈] → 이 코드 전체 붙여넣기
 '                  → Alt+F8 → 매크로_전체실행
+' 동작 원칙      : 실행 전 Application 상태(DisplayAlerts·ScreenUpdating)를 저장하고
+'                  성공·실패 모두 원래 값으로 복원합니다. 월별 보고서가 실패하면
+'                  피벗 생성으로 넘어가지 않고 중단합니다. 같은 이름의 피벗테이블_*
+'                  시트가 있으면 삭제하지 않고 '_이전' 이름으로 남깁니다.
 '=====================================================================
 Option Explicit
 
@@ -21,26 +27,50 @@ Private Const C_AMT   As Long = 8     ' 결제금액
 Private Const C_CARD  As Long = 9     ' 카드사용금액
 Private Const C_MOB   As Long = 10    ' 휴대사용금액
 
+'--- 기존 피벗 시트를 지우지 않고 남길 때 붙이는 이름 ---
+Private Const BACKUP_SUFFIX As String = "_이전"
+
+'--- 표본 결측 월 증감률에 '(표본 결측)'을 병기하는 표시 형식 ---
+Private Const FMT_SAMPLE_MISS As String = "0.0%"" (표본 결측)"";[Red]-0.0%"" (표본 결측)"";""-"""
+
 '=====================================================================
 ' 0. 전체 실행 (보고서 + 피벗테이블)
 '=====================================================================
 Public Sub 매크로_전체실행()
     Dim t As Single: t = Timer
+    Dim bAlerts As Boolean, bUpdate As Boolean
+    Dim bOK As Boolean
+
+    '--- 실행 전 Application 상태를 저장 (오류가 나도 원래 값으로 되돌린다) ---
+    bAlerts = Application.DisplayAlerts
+    bUpdate = Application.ScreenUpdating
     Application.ScreenUpdating = False
     On Error GoTo Fail
 
-    Call 월별_자동보고서_생성
+    bOK = 월별_자동보고서_생성()
+
+    '--- 월별 보고서가 실패하면 피벗 생성으로 넘어가지 않고 중단 ---
+    If Not bOK Then
+        Application.DisplayAlerts = bAlerts
+        Application.ScreenUpdating = bUpdate
+        MsgBox "월별 자동 보고서 생성에 실패해 피벗테이블 생성은 실행하지 않았습니다." & vbCrLf & _
+               "위 안내 메시지의 원인(원본데이터 시트·데이터·A열 연월 형식)을 확인한 뒤 다시 실행하십시오.", _
+               vbExclamation, "중단되었습니다"
+        Exit Sub
+    End If
+
     Call 피벗테이블_자동생성
 
-    Application.ScreenUpdating = True
+    Application.DisplayAlerts = bAlerts
+    Application.ScreenUpdating = bUpdate
     MsgBox "완료했습니다." & vbCrLf & _
            "· 월별_자동보고서 시트 생성" & vbCrLf & _
            "· 피벗테이블 3종 생성" & vbCrLf & _
            "소요 시간: " & Format$(Timer - t, "0.0") & "초", vbInformation, "작업 완료"
     Exit Sub
 Fail:
-    Application.DisplayAlerts = True
-    Application.ScreenUpdating = True
+    Application.DisplayAlerts = bAlerts
+    Application.ScreenUpdating = bUpdate
     MsgBox "오류 " & Err.Number & " : " & Err.Description, vbCritical, "중단되었습니다"
 End Sub
 
@@ -48,10 +78,12 @@ End Sub
 ' 1. 월별 매출 실적 자동 보고서 생성
 '    - 기준연월을 "yyyy-mm" 키로 묶어 건수/금액/카드/휴대를 합산
 '    - 연월 오름차순 정렬 (2025-07 → 2025-12 → 2026-04 → 2026-07)
-'    - 매출 비중, 건당 평균, 전월 대비 증감률, 카드/휴대 비중 계산
+'    - 매출 비중, 건당 평균, 직전 기준연월 대비 증감률, 카드/휴대 비중 계산
+'    - 표본 결측 월(매출 비중 0.1% 미만)의 증감률 셀에는 '(표본 결측)' 병기
 '    - 0으로 나누기 방어, 표 서식·테두리·인쇄 영역까지 적용
+'    - 성공 여부를 Boolean으로 반환해 호출자(매크로_전체실행)가 판단
 '=====================================================================
-Public Sub 월별_자동보고서_생성()
+Public Function 월별_자동보고서_생성() As Boolean
     Dim wsSrc As Worksheet, wsOut As Worksheet
     Dim dCnt As Object, dAmt As Object, dCard As Object, dMob As Object
     Dim lastRow As Long, i As Long, r As Long, lastSumRow As Long
@@ -68,12 +100,12 @@ Public Sub 월별_자동보고서_생성()
     On Error GoTo 0
     If wsSrc Is Nothing Then
         MsgBox "'" & SRC_SHEET & "' 시트를 찾을 수 없습니다.", vbCritical
-        Exit Sub
+        Exit Function
     End If
     lastRow = wsSrc.Cells(wsSrc.Rows.Count, C_MONTH).End(xlUp).Row
     If lastRow < 2 Then
         MsgBox "'" & SRC_SHEET & "' 시트에 데이터가 없습니다.", vbExclamation
-        Exit Sub
+        Exit Function
     End If
 
     '--- 1) 딕셔너리 집계 ---
@@ -100,7 +132,7 @@ Public Sub 월별_자동보고서_생성()
 
     If dCnt.Count = 0 Then
         MsgBox "기준연월 값을 읽지 못했습니다. A열 형식을 확인하십시오.", vbExclamation
-        Exit Sub
+        Exit Function
     End If
 
     '--- 2) 연월 오름차순 정렬 ---
@@ -150,7 +182,7 @@ Public Sub 월별_자동보고서_생성()
     '--- 6) 머리글 ---
     wsOut.Range(wsOut.Cells(3, 1), wsOut.Cells(3, 8)).Value = _
         Array("연월", "결제건수(건)", "매출액(원)", "매출 비중(%)", _
-              "건당 평균(원)", "전월 대비 증감률(%)", "카드 비중(%)", "휴대 비중(%)")
+              "건당 평균(원)", "직전 기준연월 대비 증감률(%)", "카드 비중(%)", "휴대 비중(%)")
 
     '--- 7) 본문 ---
     r = 4
@@ -168,7 +200,7 @@ Public Sub 월별_자동보고서_생성()
         If totalAmt > 0 Then wsOut.Cells(r, 4).Value = amt / totalAmt        ' 매출 비중
         If cnt > 0 Then wsOut.Cells(r, 5).Value = amt / cnt                  ' 건당 평균
 
-        If i > LBound(months) Then                                           ' 전월 대비 증감률
+        If i > LBound(months) Then                                           ' 직전 기준연월 대비 증감률
             If prevAmt > 0 Then
                 wsOut.Cells(r, 6).Value = amt / prevAmt - 1
             Else
@@ -176,6 +208,14 @@ Public Sub 월별_자동보고서_생성()
             End If
         Else
             wsOut.Cells(r, 6).Value = "-"
+        End If
+
+        '--- 표본 결측 월(매출 비중 0.1% 미만)이 비교 기준에 끼면 증감률이 왜곡되므로
+        '    해당 셀에 '(표본 결측)'을 병기한다 (값은 그대로 두고 표시 형식만 바꾼다)
+        If i > LBound(months) And totalAmt > 0 Then
+            If (amt / totalAmt) < 0.001 Or (prevAmt / totalAmt) < 0.001 Then
+                wsOut.Cells(r, 6).NumberFormat = FMT_SAMPLE_MISS
+            End If
         End If
 
         If card + mob > 0 Then                                               ' 카드/휴대 비중
@@ -232,13 +272,16 @@ Public Sub 월별_자동보고서_생성()
 
     With wsOut.Range(wsOut.Cells(lastSumRow + 2, 1), wsOut.Cells(lastSumRow + 2, 8))
         .Merge
-        .Value = "※ 매출 비중은 전체 합계 대비, 건당 평균은 매출액÷결제건수, 전월 대비 증감률은 직전 연월 대비입니다. " & _
-                 "2026-04은 원본 7행(490건)만 존재하는 표본 결측 월이므로 추이 해석에서 제외하십시오."
+        .Value = "※ 매출 비중은 전체 합계 대비, 건당 평균은 매출액÷결제건수, 직전 기준연월 대비 증감률은 " & _
+                 "달력상 전월이 아니라 데이터에 있는 직전 기준연월과 비교한 값입니다. " & _
+                 "2026-04은 원본 7행(490건)만 존재하는 표본 결측 월이므로 추이 해석에서 제외하십시오. " & _
+                 "2026-04과 2026-07의 증감률 셀에는 '(표본 결측)'을 병기했습니다" & _
+                 "(2026-07의 +349,045.2%는 표본 결측 월을 기준으로 계산된 값입니다)."
         .Font.Size = 9
         .Font.Color = RGB(89, 89, 89)
         .WrapText = True
     End With
-    wsOut.Rows(lastSumRow + 2).RowHeight = 30
+    wsOut.Rows(lastSumRow + 2).RowHeight = 40
 
     wsOut.Columns("A:A").ColumnWidth = 11
     wsOut.Columns("B:B").ColumnWidth = 13
@@ -265,7 +308,9 @@ Public Sub 월별_자동보고서_생성()
            "· 집계 연월: " & dCnt.Count & "개" & vbCrLf & _
            "· 총 결제건수: " & Format$(totalCnt, "#,##0") & "건" & vbCrLf & _
            "· 총 매출액: " & Format$(totalAmt, "#,##0") & "원", vbInformation, OUT_SHEET
-End Sub
+
+    월별_자동보고서_생성 = True
+End Function
 
 '=====================================================================
 ' 2. 피벗테이블 자동 생성 (지역별·업종별·연월×업종)
@@ -276,12 +321,16 @@ Public Sub 피벗테이블_자동생성()
     Dim wsSrc As Worksheet, wsP As Worksheet
     Dim lastRow As Long, srcRng As Range
     Dim pc As PivotCache, pt As PivotTable
+    Dim bAlerts As Boolean
 
     Set wsSrc = ThisWorkbook.Worksheets(SRC_SHEET)
     lastRow = wsSrc.Cells(wsSrc.Rows.Count, C_MONTH).End(xlUp).Row
     Set srcRng = wsSrc.Range(wsSrc.Cells(1, 1), wsSrc.Cells(lastRow, 14))
 
+    '--- 실행 전 DisplayAlerts 값을 저장하고, 성공·실패 공통 정리 구간에서 복원한다 ---
+    bAlerts = Application.DisplayAlerts
     Application.DisplayAlerts = False
+    On Error GoTo CleanUp
 
     '--- (1) 시도별 피벗 ---
     Call ResetSheet("피벗테이블_시도별")
@@ -347,10 +396,19 @@ Public Sub 피벗테이블_자동생성()
         On Error GoTo 0
     End With
 
-    Application.DisplayAlerts = True
+    Application.DisplayAlerts = bAlerts
     MsgBox "피벗테이블 3종(시도별·업종별·업종×연월)을 새 시트에 만들었습니다." & vbCrLf & _
            "기존 요약 시트(피벗_시도별 등)는 그대로 두었습니다." & vbCrLf & _
+           "같은 이름의 피벗테이블_* 시트가 있었다면 지우지 않고 '" & BACKUP_SUFFIX & "' 이름으로 남겼습니다." & vbCrLf & _
            "값 필터는 '기타' 행을 만들지 않으므로 총합계 비율을 볼 때 주의하십시오.", vbInformation, "피벗테이블"
+    Exit Sub
+
+CleanUp:
+    '--- 오류가 나도 Application 상태를 원래 값으로 되돌리고 상위 프로시저로 넘긴다 ---
+    Application.DisplayAlerts = bAlerts
+    If Err.Number <> 0 Then
+        Err.Raise Err.Number, Err.Source, Err.Description
+    End If
 End Sub
 
 '=====================================================================
@@ -395,14 +453,20 @@ Private Sub SortAscending(ByRef arr As Variant)
     Next i
 End Sub
 
-' 피벗 시트 초기화 (있으면 삭제, 없으면 새로 생성)
+' 피벗 시트 초기화 (같은 이름의 기존 시트는 삭제하지 않고 '_이전' 이름으로 옮겨 보존)
+'   - 사용자가 같은 이름으로 보관한 데이터를 잃지 않기 위한 처리입니다.
 Private Sub ResetSheet(ByVal shName As String)
     Dim ws As Worksheet
     On Error Resume Next
     Set ws = ThisWorkbook.Worksheets(shName)
     On Error GoTo 0
     If Not ws Is Nothing Then
-        ws.Delete
+        ' 이전 회차가 남긴 백업 시트만 지우고, 지금 있는 시트는 백업 이름으로 옮긴다
+        On Error Resume Next
+        ThisWorkbook.Worksheets(shName & BACKUP_SUFFIX).Delete
+        On Error GoTo 0
+        ws.Name = Left$(shName & BACKUP_SUFFIX, 31)
+        Set ws = Nothing
     End If
     Set ws = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
     ws.Name = shName

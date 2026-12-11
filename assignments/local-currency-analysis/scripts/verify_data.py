@@ -7,14 +7,20 @@
 실행: python3 verify_data.py
 """
 import collections
+import os
+import sys
 import zipfile
 
 import openpyxl
 
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]  # 작업공간 루트
-DATA = ROOT / "attachments/2026-12-10"
+# 입력 파일 위치 (기본값: 작업공간의 attachments/2026-12-10)
+#   1) 인자로 폴더를 주면 그 폴더의 *.xlsm / *.xlsx 를 사용한다
+#      예) python3 verify_data.py ../../..//attachments/2026-12-10
+#   2) 인자로 파일 하나를 주면 그 통합 문서(원본데이터 시트 포함)를 원본으로 쓴다
+root_dir = Path(os.environ.get("LC_ROOT", Path(__file__).resolve().parents[2]))
+DATA = Path(os.environ.get("LC_DATA_DIR", root_dir / "attachments/2026-12-10"))
 XLSM = str(DATA / "지역사랑상품권_매출데이터_분석-1-ae5a41a11ae24fd08eafcc879f679073.xlsm")
 XLSX = str(DATA / "지역사랑상품권_매출데이터_분석-d7277597601148f9be0d00d58bd35541.xlsx")
 HDR = ["기준연월", "사용처지역코드", "업종코드", "업종코드명", "결제자성별", "결제자연령대",
@@ -27,16 +33,38 @@ def won(v):
 
 
 def main():
+    xlsm, xlsx = XLSM, XLSX
+    arg = [a for a in sys.argv[1:] if not a.startswith("-")]
+    if arg:
+        p = Path(arg[0])
+        if p.is_dir():
+            hit = sorted(p.glob("*.xlsm"))
+            xlsm = str(hit[0]) if hit else ""
+            hit = sorted(p.glob("*.xlsx"))
+            xlsx = str(hit[0]) if hit else ""
+        else:
+            xlsm = xlsx = str(p)
+
+    missing = [x for x in (xlsm, xlsx) if not x or not Path(x).exists()]
+    if missing:
+        print("원본 파일을 찾지 못했습니다.")
+        for m in missing:
+            print("  -", m or "(없음)")
+        print("공공데이터포털 원본 XLSM/XLSX를 같은 폴더에 두고, 폴더나 파일 경로를 인자로 주십시오.")
+        print("  예) python3 verify_data.py /경로/attachments/2026-12-10")
+        print("  예) python3 verify_data.py 지역사랑상품권_매출데이터_분석_완성본.xlsx")
+        return 2
+
     print("=== 1. 워크북 구조 ===")
     books = {}
-    for path in (XLSM, XLSX):
+    for path in (xlsm, xlsx):
         wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
         books[path] = wb
         print(f"\n[{path.split('/')[-1]}]")
         for ws in wb.worksheets:
             print(f"  - {ws.title} (rows={ws.max_row}, cols={ws.max_column})")
 
-    wb = openpyxl.load_workbook(XLSM, data_only=True)
+    wb = openpyxl.load_workbook(xlsm, data_only=True)
     ws = wb["원본데이터"]
     print("\n원본데이터 헤더:", [ws.cell(1, c).value for c in range(1, ws.max_column + 1)])
     print("기준연월 셀 타입:", type(ws.cell(2, 1).value).__name__, repr(ws.cell(2, 1).value))
@@ -102,6 +130,9 @@ def main():
 
     print("\n=== 7. 파일 내 기존 분석시트 값 (요약) ===")
     for name in ("월별_매출분석", "월별_자동보고서"):
+        if name not in wb.sheetnames:
+            print(f"[{name}] 시트 없음(건너뜀)")
+            continue
         sh = wb[name]
         print(f"[{name}]")
         for r in range(1, sh.max_row + 1):
@@ -110,9 +141,13 @@ def main():
                 print(" ", vals)
 
     print("\n=== 8. 피벗테이블 정의 ===")
-    z = zipfile.ZipFile(XLSM)
-    print([n for n in z.namelist() if "pivotTables/" in n and n.endswith(".xml")])
-    xml = z.read("xl/pivotTables/pivotTable1.xml").decode("utf-8")
+    z = zipfile.ZipFile(xlsm)
+    pivots = [n for n in z.namelist() if "pivotTables/" in n and n.endswith(".xml")]
+    print(pivots)
+    if not pivots:
+        print("피벗테이블 개체가 없는 통합 문서입니다(정적 요약 시트만 있음).")
+        return 0
+    xml = z.read(pivots[0]).decode("utf-8")
     import re
     print("name:", re.search(r'name="([^"]+)"', xml).group(1))
     print("location:", re.search(r'<location ref="([^"]+)"', xml).group(1))
