@@ -231,14 +231,6 @@ Public Function 월별_자동보고서_생성() As Boolean
             wsOut.Cells(r, 6).Value = "-"
         End If
 
-        '--- 표본 결측 월(매출 비중 0.1% 미만)이 비교 기준에 끼면 증감률이 왜곡되므로
-        '    해당 셀에 '(표본 결측)'을 병기한다 (값은 그대로 두고 표시 형식만 바꾼다)
-        If i > LBound(months) And totalAmt > 0 Then
-            If (amt / totalAmt) < 0.001 Or (prevAmt / totalAmt) < 0.001 Then
-                wsOut.Cells(r, 6).NumberFormat = FMT_SAMPLE_MISS
-            End If
-        End If
-
         If card + mob > 0 Then                                               ' 카드/휴대 비중
             wsOut.Cells(r, 7).Value = card / (card + mob)
             wsOut.Cells(r, 8).Value = mob / (card + mob)
@@ -283,6 +275,17 @@ Public Function 월별_자동보고서_생성() As Boolean
     wsOut.Range(wsOut.Cells(4, 5), wsOut.Cells(lastSumRow, 5)).NumberFormat = "#,##0"
     wsOut.Range(wsOut.Cells(4, 6), wsOut.Cells(lastSumRow, 6)).NumberFormat = "0.0%;[Red]-0.0%;""-"""
     wsOut.Range(wsOut.Cells(4, 7), wsOut.Cells(lastSumRow, 8)).NumberFormat = "0.0%"
+
+    '--- 9-1) 표본 결측 월 증감률 표기 ---
+    '    위 일괄 서식(0.0%;[Red]-0.0%)이 F열을 덮어쓰므로, 병기는 그 뒤에 다시 적용한다.
+    For i = LBound(months) To UBound(months)
+        If i > LBound(months) And totalAmt > 0 Then
+            If (mAmt(colIdx(months(i))) / totalAmt) < 0.001 Or _
+               (mAmt(colIdx(months(i - 1))) / totalAmt) < 0.001 Then
+                wsOut.Cells(3 + i, 6).NumberFormat = FMT_SAMPLE_MISS
+            End If
+        End If
+    Next i
     wsOut.Range(wsOut.Cells(4, 1), wsOut.Cells(lastSumRow, 8)).HorizontalAlignment = xlCenter
     wsOut.Range(wsOut.Cells(4, 2), wsOut.Cells(lastSumRow, 2)).HorizontalAlignment = xlRight
 
@@ -308,6 +311,7 @@ Public Function 월별_자동보고서_생성() As Boolean
     wsOut.Columns("B:B").ColumnWidth = 13
     wsOut.Columns("C:C").ColumnWidth = 18
     wsOut.Columns("D:H").ColumnWidth = 13
+    wsOut.Columns("F:F").ColumnWidth = 24      ' '(표본 결측)' 병기가 잘리지 않도록
 
     '--- 10) 보기·인쇄 설정 ---
     wsOut.Activate
