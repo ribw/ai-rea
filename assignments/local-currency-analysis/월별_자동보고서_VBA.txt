@@ -355,46 +355,75 @@ Public Sub 피벗테이블_자동생성()
 
     '--- (1) 시도별 피벗 ---
     Call ResetSheet("피벗테이블_시도별")
-    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng)
     Set wsP = ThisWorkbook.Worksheets("피벗테이블_시도별")
+    wsP.Activate
+    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng)
     Set pt = pc.CreatePivotTable(TableDestination:=wsP.Range("A3"), TableName:="pt_시도별")
     With pt
         With .PivotFields("시도명")
             .Orientation = xlRowField
             .Position = 1
         End With
-        .AddDataField .PivotFields("결제금액"), "매출액 합계", xlSum
-        .AddDataField .PivotFields("결제건수"), "결제건수 합계", xlSum
-        .RowAxisLayout xlTabularRow
+        With .PivotFields("결제금액")
+            .Orientation = xlDataField
+            .Function = xlSum
+            On Error Resume Next
+            .Caption = "매출액 합계"
+            On Error GoTo CleanUp
+        End With
+        With .PivotFields("결제건수")
+            .Orientation = xlDataField
+            .Function = xlSum
+            On Error Resume Next
+            .Caption = "결제건수 합계"
+            On Error GoTo CleanUp
+        End With
         On Error Resume Next
+        .DataPivotField.Orientation = xlColumnField
+        .RowAxisLayout xlTabularRow
         .PivotFields("시도명").AutoSort xlDescending, "매출액 합계"
-        On Error GoTo 0
+        On Error GoTo CleanUp
     End With
 
     '--- (2) 업종별 피벗 (상위 10개 필터) ---
     Call ResetSheet("피벗테이블_업종별")
-    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng)
     Set wsP = ThisWorkbook.Worksheets("피벗테이블_업종별")
+    wsP.Activate
+    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng)
     Set pt = pc.CreatePivotTable(TableDestination:=wsP.Range("A3"), TableName:="pt_업종별")
     With pt
         With .PivotFields("업종코드명")
             .Orientation = xlRowField
             .Position = 1
         End With
-        .AddDataField .PivotFields("결제금액"), "매출액 합계", xlSum
-        .AddDataField .PivotFields("결제건수"), "결제건수 합계", xlSum
-        .RowAxisLayout xlTabularRow
+        With .PivotFields("결제금액")
+            .Orientation = xlDataField
+            .Function = xlSum
+            On Error Resume Next
+            .Caption = "매출액 합계"
+            On Error GoTo CleanUp
+        End With
+        With .PivotFields("결제건수")
+            .Orientation = xlDataField
+            .Function = xlSum
+            On Error Resume Next
+            .Caption = "결제건수 합계"
+            On Error GoTo CleanUp
+        End With
         On Error Resume Next
+        .DataPivotField.Orientation = xlColumnField
+        .RowAxisLayout xlTabularRow
         .PivotFields("업종코드명").AutoSort xlDescending, "매출액 합계"
         .PivotFields("업종코드명").PivotFilters.Add2 Type:=xlTopCount, _
             DataField:=.PivotFields("매출액 합계"), Value1:=10
-        On Error GoTo 0
+        On Error GoTo CleanUp
     End With
 
     '--- (3) 연월 × 업종 피벗 ---
     Call ResetSheet("피벗테이블_업종x연월")
-    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng)
     Set wsP = ThisWorkbook.Worksheets("피벗테이블_업종x연월")
+    wsP.Activate
+    Set pc = ThisWorkbook.PivotCaches.Create(SourceType:=xlDatabase, SourceData:=srcRng)
     Set pt = pc.CreatePivotTable(TableDestination:=wsP.Range("A3"), TableName:="pt_업종연월")
     With pt
         With .PivotFields("업종코드명")
@@ -405,13 +434,20 @@ Public Sub 피벗테이블_자동생성()
             .Orientation = xlColumnField
             .Position = 1
         End With
-        .AddDataField .PivotFields("결제금액"), "결제금액", xlSum
-        .AddDataField .PivotFields("결제건수"), "결제건수", xlSum
-        .RowAxisLayout xlTabularRow
+        With .PivotFields("결제금액")
+            .Orientation = xlDataField
+            .Function = xlSum
+        End With
+        With .PivotFields("결제건수")
+            .Orientation = xlDataField
+            .Function = xlSum
+        End With
         On Error Resume Next
-        .PivotFields("업종코드명").AutoSort xlDescending, "결제금액"
+        .DataPivotField.Orientation = xlColumnField
+        .RowAxisLayout xlTabularRow
+        .PivotFields("업종코드명").AutoSort xlDescending, .DataFields(1).Name
         .PivotFields("기준연월").AutoSort xlAscending, "기준연월"
-        On Error GoTo 0
+        On Error GoTo CleanUp
     End With
 
     Application.DisplayAlerts = bAlerts
