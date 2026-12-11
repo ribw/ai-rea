@@ -111,33 +111,41 @@ clean_df <- clean_df %>%
 #   구간 수는 결측치 제거 후 완전사례 1,185건 기준으로 14개 구간·44개 배치이며,
 #   결측 행을 포함한 원본 1,200건으로 세면 14개 구간·45개 배치가 된다
 #   (결측이 있던 H0817이 포함된 구간이 4개에서 3개 배치로 줄어드는 차이).
-runs      <- rle(clean_df$High_Unit_Flag)
-run_end   <- cumsum(runs$lengths)
-run_start <- run_end - runs$lengths + 1
-alert_idx <- which(runs$values == 1 & runs$lengths >= 3)
-alert_seg <- data.frame(
-  segment     = seq_along(alert_idx),
-  start_batch = clean_df$Batch_ID[run_start[alert_idx]],
-  end_batch   = clean_df$Batch_ID[run_end[alert_idx]],
-  length      = runs$lengths[alert_idx]
-)
+#   결측으로 배치가 빠지면 번호가 뛰므로(예: H0816 -> H0818),
+#   앞 행과 Batch_ID 번호 차이가 1일 때만 같은 구간으로 이어 붙인다.
+batch_no <- as.numeric(sub("H", "", clean_df$Batch_ID))
+gap      <- c(FALSE, diff(batch_no) != 1)      # 앞 배치와 번호가 끊긴 행
+piece    <- cumsum(gap)                        # 번호가 이어진 덩어리 번호
+seg_list <- lapply(split(seq_len(nrow(clean_df)), piece), function(ix) {
+  r  <- rle(clean_df$High_Unit_Flag[ix])        # 덩어리 안에서만 연속 구간을 센다
+  e  <- cumsum(r$lengths)
+  k  <- which(r$values == 1 & r$lengths >= 3)
+  if (length(k) == 0) return(NULL)
+  data.frame(start_batch = clean_df$Batch_ID[ix][e[k] - r$lengths[k] + 1],
+             end_batch   = clean_df$Batch_ID[ix][e[k]],
+             length      = r$lengths[k])
+})
+alert_seg <- do.call(rbind, seg_list)
+alert_seg <- data.frame(segment = seq_len(nrow(alert_seg)), alert_seg)
+row.names(alert_seg) <- NULL
 print(alert_seg)
 cat("고원단위 배치:", sum(clean_df$High_Unit_Flag), "/", nrow(clean_df),
     " 연속 3개 이상 구간:", nrow(alert_seg),
     " 해당 배치:", sum(alert_seg$length), "\n")
 
 # for 반복문으로 구간 수를 다시 세어 rle() 결과와 교차 확인
+#   배치 번호가 끊긴 행(gap)에서도 streak를 0으로 끊어 rle()와 같은 기준을 쓴다
 streak <- 0; seg_cnt <- 0
 for (i in seq_len(nrow(clean_df))) {
-  if (clean_df$High_Unit_Flag[i] == 1) {
-    streak <- streak + 1
-  } else {
+  if (gap[i] || clean_df$High_Unit_Flag[i] == 0) {
     if (streak >= 3) seg_cnt <- seg_cnt + 1
     streak <- 0
   }
+  if (clean_df$High_Unit_Flag[i] == 1) streak <- streak + 1
 }
 if (streak >= 3) seg_cnt <- seg_cnt + 1
 cat("반복문 점검 구간 수:", seg_cnt, "\n")
+stopifnot(seg_cnt == nrow(alert_seg))          # 두 방식의 구간 수가 같아야 한다
 
 # -------------------------------------------------------------
 # 5. 시간 순서 기준 학습/평가 분할 및 모델 적합
