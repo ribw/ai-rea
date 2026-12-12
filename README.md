@@ -9,5 +9,5 @@
 ### 1. [영남대 기말 대체 과제 - 지역사랑상품권 매출 분석 및 자동 보고서](assignments/local-currency-analysis/)
 - **주제**: 매출 데이터 분석 및 자동 보고서 작성 (Excel + VBA + Word)
 - **제출 마감**: 2026년 12월 13일
-- **산출물**: 완성본 Excel, 작동하는 VBA 매크로, 제출용 슬림판 Word 보고서(10쪽), 데이터 검증 스크립트
+- **산출물**: 제출용 3종(`_보고서.docx`·`_분석.xlsm`·`_VBA.txt`), 데이터 검증 스크립트
 - **바로가기**: [`assignments/local-currency-analysis/`](assignments/local-currency-analysis/)
