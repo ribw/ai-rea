@@ -13,7 +13,7 @@ jobs:
       - name: install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libreoffice fonts-noto-cjk poppler-utils > /dev/null
+          sudo apt-get install -y -qq libreoffice fonts-noto-cjk fonts-nanum fonts-unfonts-core poppler-utils > /dev/null
           pip install -q python-docx pillow
       - name: edit masked copy
         run: |
@@ -129,7 +129,7 @@ jobs:
           part = doc.part.related_parts[target[2]]
           print('old photo bytes', len(part.blob), part.content_type)
           img = Image.open(photo)
-          print('new photo', img.size, 'exif tags', len(img.getexif()))
+          from PIL.ExifTags import TAGS as _T; print('new photo', img.size, 'exif tag names', [_T.get(k, k) for k in img.getexif().keys()])
           img = ImageOps.exif_transpose(img).convert('RGB')
           buf = io.BytesIO(); img.save(buf, 'JPEG', quality=92); new_bytes = buf.getvalue()
           print('stripped bytes', len(new_bytes), img.size)
@@ -161,7 +161,7 @@ jobs:
           echo "개발 과정 count: $(grep -c '개발 과정에서 겪은 일' /tmp/out.txt || true)"
           grep -c '00000000' /tmp/out.txt
           grep -c '30 60' /tmp/out.txt
-          test "$(grep -c '확인 근거' /tmp/out.txt)" -ge 7
+          test "$(grep -o '확인 근거' /tmp/out.txt | wc -l)" -ge 7
           test "$(grep -c '개발 과정에서 겪은 일' /tmp/out.txt || true)" = "0"
       - name: commit
         run: |
