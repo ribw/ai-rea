@@ -40,7 +40,7 @@ end
 
 p = polyfit(xv, yv, n);
 
-% (2) 결정계수 직접 계산 (corrcoef, fitlm 사용 금지)
+% (2) 결정계수 직접 계산 (내장 함수, 내장 함수 사용 금지)
 yhat = polyval(p, xv);
 SSres = sum((yv - yhat).^2);
 SStot = sum((yv - mean(yv)).^2);
