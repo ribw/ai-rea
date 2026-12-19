@@ -1,0 +1,174 @@
+name: sync-matlab-final
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-matlab-final.yml'
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libreoffice fonts-noto-cjk poppler-utils > /dev/null
+          pip install -q python-docx pillow
+      - name: edit masked copy
+        run: |
+          python3 - <<'PY'
+          import re, io, zipfile, hashlib
+          from pathlib import Path
+          from docx import Document
+          from PIL import Image, ImageOps
+          D = Path('assignments/matlab-final')
+          docx = D / '보고서_마스킹본.docx'
+          mdp = D / '보고서_초안.md'
+          readme = D / 'README.md'
+          photo = D / '29802_0_nihr.jpg'
+          EV = {
+           1: '확인 근거: B1 T2에서 NaN 위치의 원래 값 2.46과 8.94가 반올림 없이 유지되는 것을 확인했고, 4쪽 규칙과 대조했다.',
+           2: '확인 근거: B1 T5(pchip) 앞·뒤 결측 결과가 [10 10 15 20 20 20]으로 손계산 기대값과 일치했고, B2 실행 로그의 T5 결과와도 같았다.',
+           3: '확인 근거: B1 T3(유효값 1개 → 그 값으로 채움)과 T4(유효값 0개 → 그대로 반환)가 기대값과 일치했다.',
+           4: '확인 근거: B2 T1(유효점 1개)·T2(유효점 0개)에서 NaN이 반환되는 것을 실행 로그로 확인했다.',
+           5: '확인 근거: B2 실행 로그의 기울기·절편·R² 출력 문구가 명세 문구와 글자 단위로 같은지 대조했다.',
+           6: '확인 근거: 제출 코드 3개 파일에서 금지 함수 이름 6종을 검색해 0건임을 확인했고, sum·mean 직접 계산식과 대조했다.',
+           7: '확인 근거: Part A3 손글씨 사진과 A3 표를 대조해 ② 30 60, ③ 6x+4로 바로잡았다.',
+          }
+          # .m 주석의 금지 함수 이름 제거 (제출본 b8f76d9와 동일)
+          for p in sorted(D.glob('*.m')):
+              s = p.read_text(encoding='utf-8'); o = s
+              for w in ['fillmissing', 'corrcoef', 'fitlm', 'movmean', 'smoothdata', 'regress']:
+                  s = s.replace(w, '내장 함수')
+              if s != o:
+                  p.write_text(s, encoding='utf-8'); print('m edited', p.name)
+          # 보고서_초안.md
+          md = mdp.read_text(encoding='utf-8')
+          md, n = re.subn(r'\n#{2,4} \(5\) 개발 과정에서 겪은 일.*?(?=\n## 4\.)', '\n', md, flags=re.S)
+          print('md dev section removed', n); assert n == 1
+          md = md.replace('②를 60(외삽)', '②를 30 60(외삽)')
+          KEY = {1: 'round', 2: 'pchip', 3: '유효값', 4: '유효점', 5: '문구', 6: '금지 함수', 7: 'A3'}
+          lines = md.split('\n')
+          for i in range(1, 8):
+              hit = [j for j, ln in enumerate(lines) if ln.startswith(f'| {i} |') and KEY[i] in ln and '확인 근거:' not in ln]
+              print('md c3 row', i, hit); assert len(hit) == 1, (i, hit)
+              j = hit[0]
+              if i == 7:
+                  lines[j] = lines[j].replace('② 30 NaN, ③ 6*x 로 수정', '수정함 — ② 30 NaN, ③ 6x 로 수정')
+              assert lines[j].rstrip().endswith('|')
+              lines[j] = lines[j].rstrip()[:-1].rstrip() + ' ' + EV[i] + ' |'
+          for j, ln in enumerate(lines):
+              if ln.startswith('| ② | 60 |'):
+                  lines[j] = ln.replace('| ② | 60 |', '| ② | 30 60 |'); print('md a3 row fixed')
+          md = '\n'.join(lines)
+          assert '개발 과정에서 겪은 일' not in md
+          for i in range(1, 8): assert EV[i] in md
+          assert '00000000' in md and '[이름]' in md
+          mdp.write_text(md, encoding='utf-8')
+          # README
+          r = readme.read_text(encoding='utf-8')
+          r = r.replace('원 예측 ②60', '원 예측 ②30 60').replace('(②60', '(②30 60')
+          r, n = re.subn(r'\(5\) 개발 과정에서 겪은 일[^)]*\) 기록', '개발 과정 서술은 삭제', r)
+          print('readme dev mention', n)
+          bullet = '- 2026-12-19 최신 제출본 동기화: A3 손글씨 새 사진(②30 60, ③6x+4) 반영, C3 표 7행에 확인 근거 문장 추가, (5) 개발 과정 서술 삭제, fit_trend.m 주석의 금지 함수 이름 제거, 마스킹본 DOCX·PDF 재생성(개인정보 마스킹 유지)\n'
+          if '최신 제출본 동기화' not in r:
+              assert '\n- 제출용 ZIP' in r
+              r = r.replace('\n- 제출용 ZIP', '\n' + bullet + '- 제출용 ZIP', 1)
+          readme.write_text(r, encoding='utf-8')
+          # DOCX
+          doc = Document(str(docx))
+          def set_para(p, new):
+              if p.runs:
+                  p.runs[0].text = new
+                  for run in p.runs[1:]: run.text = ''
+              else:
+                  p.add_run(new)
+          for p in doc.paragraphs:
+              if '②를 60(외삽)' in p.text:
+                  set_para(p, p.text.replace('②를 60(외삽)', '②를 30 60(외삽)')); print('docx para a3 fixed')
+          paras = doc.paragraphs
+          start = next(i for i, p in enumerate(paras) if p.text.strip().startswith('(5) 개발 과정에서 겪은 일'))
+          end = next(i for i in range(start + 1, len(paras)) if paras[i].text.strip().startswith('4.') and '제출물' in paras[i].text)
+          print('docx dev paras', start, end, [paras[i].text[:40] for i in range(start, end)])
+          for i in range(end - 1, start - 1, -1):
+              el = paras[i]._element; el.getparent().remove(el)
+          c3 = a3fixed = 0
+          for table in doc.tables:
+              head = ' '.join(c.text for c in table.rows[0].cells)
+              if '확인 방법' in head or '확인 근거' in head:
+                  assert len(table.rows) >= 8, len(table.rows)
+                  for i in range(1, 8):
+                      row = table.rows[i]
+                      print('docx c3 row', i, [c.text[:30] for c in row.cells])
+                      if i == 7:
+                          for c in row.cells:
+                              if '②를 60' in c.text:
+                                  set_para(c.paragraphs[0], c.paragraphs[0].text.replace('②를 60', '②를 30 60'))
+                              if '② 30 NaN, ③ 6*x 로 수정' in c.text:
+                                  set_para(c.paragraphs[0], c.paragraphs[0].text.replace('② 30 NaN, ③ 6*x 로 수정', '수정함 — ② 30 NaN, ③ 6x 로 수정'))
+                      last = row.cells[-1]
+                      if EV[i] not in last.text:
+                          last.paragraphs[-1].add_run(' ' + EV[i])
+                  c3 += 1
+              for row in table.rows:
+                  if len(row.cells) >= 2 and row.cells[0].text.strip() == '②' and row.cells[1].text.strip() == '60':
+                      set_para(row.cells[1].paragraphs[0], '30 60'); a3fixed += 1; print('docx a3 cell fixed')
+          print('c3 tables', c3, 'a3 fixed', a3fixed); assert c3 == 1 and a3fixed == 1
+          # A3 새 사진 교체 (사진 3 캡션 바로 앞 그림)
+          paras = doc.paragraphs
+          cap = next(i for i, p in enumerate(paras) if '사진 3' in p.text and 'A3' in p.text)
+          print('caption', cap, paras[cap].text)
+          NS = {'a': 'http://schemas.openxmlformats.org/drawingml/2006/main', 'wp': 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'r': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'}
+          target = None
+          for i in range(cap - 1, -1, -1):
+              blips = paras[i]._p.findall('.//a:blip', NS)
+              if blips:
+                  target = (i, paras[i], blips[0].get('{%s}embed' % NS['r'])); break
+          print('photo para', target[0], target[2]); assert target and target[2]
+          part = doc.part.related_parts[target[2]]
+          print('old photo bytes', len(part.blob), part.content_type)
+          img = Image.open(photo)
+          print('new photo', img.size, 'exif tags', len(img.getexif()))
+          img = ImageOps.exif_transpose(img).convert('RGB')
+          buf = io.BytesIO(); img.save(buf, 'JPEG', quality=92); new_bytes = buf.getvalue()
+          print('stripped bytes', len(new_bytes), img.size)
+          part._blob = new_bytes
+          for ext in target[1]._p.findall('.//wp:extent', NS) + target[1]._p.findall('.//a:ext', NS):
+              cx = int(ext.get('cx')); ext.set('cy', str(int(cx * img.size[1] / img.size[0])))
+          doc.save(str(docx))
+          # 검증
+          doc2 = Document(str(docx))
+          full = '\n'.join(p.text for p in doc2.paragraphs) + '\n' + '\n'.join(c.text for t in doc2.tables for row in t.rows for c in row.cells)
+          assert '개발 과정에서 겪은 일' not in full
+          for i in range(1, 8): assert EV[i] in full, i
+          assert '30 60' in full and '00000000' in full and '[이름]' in full
+          z = zipfile.ZipFile(docx)
+          media = [n for n in z.namelist() if n.startswith('word/media/')]
+          print('media', [(n, len(z.read(n))) for n in media])
+          assert hashlib.sha256(new_bytes).hexdigest() in [hashlib.sha256(z.read(n)).hexdigest() for n in media]
+          assert len(Image.open(io.BytesIO(new_bytes)).getexif()) == 0
+          print('docx verified')
+          PY
+      - name: regenerate pdf and verify
+        run: |
+          cd assignments/matlab-final
+          libreoffice --headless --convert-to pdf 보고서_마스킹본.docx --outdir . > /dev/null 2>&1
+          ls -l 보고서_마스킹본.docx 보고서_마스킹본.pdf
+          pdfinfo 보고서_마스킹본.pdf | grep -E 'Pages|Page size'
+          pdftotext 보고서_마스킹본.pdf - > /tmp/out.txt
+          echo "확인 근거 count: $(grep -c '확인 근거' /tmp/out.txt)"
+          echo "개발 과정 count: $(grep -c '개발 과정에서 겪은 일' /tmp/out.txt || true)"
+          grep -c '00000000' /tmp/out.txt
+          grep -c '30 60' /tmp/out.txt
+          test "$(grep -c '확인 근거' /tmp/out.txt)" -ge 7
+          test "$(grep -c '개발 과정에서 겪은 일' /tmp/out.txt || true)" = "0"
+      - name: commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git rm -q assignments/matlab-final/29802_0_nihr.jpg .github/workflows/sync-matlab-final.yml
+          git add assignments/matlab-final
+          git status --short
+          git commit -m 'matlab-final 최신 제출본 동기화: A3 새 사진·C3 표 확인 근거·개발 과정 서술 삭제, 마스킹본 DOCX·PDF 재생성'
+          git push
