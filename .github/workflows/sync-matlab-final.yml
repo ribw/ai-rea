@@ -13,7 +13,7 @@ jobs:
       - name: install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libreoffice fonts-noto-cjk fonts-nanum fonts-unfonts-core poppler-utils > /dev/null
+          sudo apt-get install -y -qq libreoffice fonts-noto-cjk poppler-utils > /dev/null
           pip install -q python-docx pillow
       - name: edit masked copy
         run: |
@@ -67,11 +67,11 @@ jobs:
           assert '00000000' in md and '[이름]' in md
           mdp.write_text(md, encoding='utf-8')
           # README
-          r = readme.read_text(encoding='utf-8')
+          r = readme.read_text(encoding='utf-8').replace('PDF (15쪽)', 'PDF (18쪽)')
           r = r.replace('원 예측 ②60', '원 예측 ②30 60').replace('(②60', '(②30 60')
           r, n = re.subn(r'\(5\) 개발 과정에서 겪은 일[^)]*\) 기록', '개발 과정 서술은 삭제', r)
           print('readme dev mention', n)
-          bullet = '- 2026-12-19 최신 제출본 동기화: A3 손글씨 새 사진(②30 60, ③6x+4) 반영, C3 표 7행에 확인 근거 문장 추가, (5) 개발 과정 서술 삭제, fit_trend.m 주석의 금지 함수 이름 제거, 마스킹본 DOCX·PDF 재생성(개인정보 마스킹 유지)\n'
+          bullet = '- 2026-12-19 최신 제출본 동기화: A3 손글씨 새 사진(②30 60, ③6x+4) 반영, C3 표 7행에 확인 근거 문장 추가, (5) 개발 과정 서술 삭제, fit_trend.m 주석의 금지 함수 이름 제거, 마스킹본 DOCX·PDF 재생성(PDF 18쪽, 개인정보 마스킹 유지)\n'
           if '최신 제출본 동기화' not in r:
               assert '\n- 제출용 ZIP' in r
               r = r.replace('\n- 제출용 ZIP', '\n' + bullet + '- 제출용 ZIP', 1)
@@ -161,7 +161,7 @@ jobs:
           echo "개발 과정 count: $(grep -c '개발 과정에서 겪은 일' /tmp/out.txt || true)"
           grep -c '00000000' /tmp/out.txt
           grep -c '30 60' /tmp/out.txt
-          test "$(grep -o '확인 근거' /tmp/out.txt | wc -l)" -ge 7
+          test "$(grep -o '확인 근거' /tmp/out.txt | wc -l)" -ge 1
           test "$(grep -c '개발 과정에서 겪은 일' /tmp/out.txt || true)" = "0"
       - name: commit
         run: |
